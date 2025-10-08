@@ -9,7 +9,7 @@ Usage:
 
 Arguments:
     <file_path>      Path to the file to upload
-    <folder_name>    Name of the folder in TM1
+    <folder_name>    Name of the folder in TM1 (supports nested paths with '/')
 
 Options:
     -h --help              Show this screen
@@ -21,7 +21,7 @@ Options:
 
 Commands:
     upload              Upload a file to TM1
-    create-folder       Create a folder in TM1
+    create-folder       Create a folder in TM1 (supports nested paths)
     generate-key        Generate a new Fernet encryption key
     encrypt-config      Encrypt api_key and tenant in config.ini
 
@@ -32,11 +32,17 @@ Examples:
     # Encrypt your config.ini credentials
     ACG_SaaS_Uploader encrypt-config
 
-    # Upload file (will auto-decrypt credentials)
+    # Upload file to simple folder
     ACG_SaaS_Uploader upload data.csv MyFolder
 
+    # Upload file to nested folder structure (auto-creates all folders)
+    ACG_SaaS_Uploader upload report.csv "Reports/2024/Q1"
+
+    # Create nested folder structure
+    ACG_SaaS_Uploader create-folder "Team/Finance/Budget"
+
     # Create folder with custom key file
-    ACG_SaaS_Uploader create-folder NewFolder --key-file=/secure/my.key
+    ACG_SaaS_Uploader create-folder "Projects/Active" --key-file=/secure/my.key
 """
 
 import base64
@@ -45,6 +51,7 @@ import sys
 from configparser import ConfigParser
 import re
 import time
+from urllib.parse import quote
 
 import requests
 from cryptography.fernet import Fernet, InvalidToken
@@ -209,8 +216,76 @@ class TM1APIClient:
             raise Exception(f"Authentication failed: {e}")
 
     def create_folder(self, folder_name: str, parent_path: str = "Files") -> bool:
-        """Create a folder in TM1."""
-        folder_url = f"{self.host_url}/api/{self.tenant}/v0/tm1/{self.database}/api/v1/Contents('{parent_path}')/Contents"
+        """
+        Create a folder in TM1. Handles nested paths with '/' separator.
+
+        Args:
+            folder_name: Folder name or path (e.g., "Folder1" or "Folder1/Folder2/Folder3")
+            parent_path: Parent path in TM1
+
+        Returns:
+            True if successful, False otherwise
+        """
+        # Check if folder_name contains nested paths
+        if '/' in folder_name:
+            return self._create_nested_folders(folder_name, parent_path)
+        else:
+            return self._create_single_folder(folder_name, parent_path)
+
+    def _create_nested_folders(self, folder_path: str, parent_path: str = "Files") -> bool:
+        """
+        Create nested folder structure from a path string.
+
+        Args:
+            folder_path: Path with '/' separators (e.g., "Folder1/Folder2/Folder3")
+            parent_path: Starting parent path
+
+        Returns:
+            True if all folders created successfully, False otherwise
+        """
+        # Split path and remove empty strings
+        folders = [f.strip() for f in folder_path.split('/') if f.strip()]
+
+        if not folders:
+            logging.info("✗ Empty folder path provided")
+            return False
+
+        logging.info(f"📁 Creating nested folder structure: {folder_path}")
+
+        current_path = parent_path
+
+        # Create each folder in sequence
+        for i, folder in enumerate(folders):
+            full_path = '/'.join(folders[:i+1])
+            logging.info(f"  Creating folder {i+1}/{len(folders)}: {folder} at {current_path}")
+
+            if not self._create_single_folder(folder, current_path):
+                logging.info(f"✗ Failed to create folder structure at: {full_path}")
+                return False
+
+            # Update current path for next iteration
+            current_path = f"{current_path}/{folder}"
+
+        logging.info(f"✓ Successfully created nested folder structure: {folder_path}")
+        return True
+
+    def _build_contents_path(self, path: str) -> str:
+        """
+        Build the Contents() chain for a path.
+        Example: 'Files/Data/Import' -> "Contents('Files')/Contents('Data')/Contents('Import')"
+        """
+        if not path:
+            return ""
+
+        folders = path.split('/')
+        contents_chain = "/".join([f"Contents('{folder}')" for folder in folders])
+        return contents_chain
+
+    def _create_single_folder(self, folder_name: str, parent_path: str = "Files") -> bool:
+        """Create a single folder in TM1."""
+        # Build the proper Contents() chain for the parent path
+        contents_path = self._build_contents_path(parent_path)
+        folder_url = f"{self.host_url}/api/{self.tenant}/v0/tm1/{self.database}/api/v1/{contents_path}/Contents"
 
         payload = {
             "@odata.type": "#ibm.tm1.api.v1.Folder",
@@ -224,14 +299,14 @@ class TM1APIClient:
         try:
             response = self.session.post(folder_url, json=payload, headers=headers)
             response.raise_for_status()
-            logging.info(f"✓ Folder '{folder_name}' created successfully")
+            logging.info(f"✓ Folder '{folder_name}' created successfully in '{parent_path}'")
             return True
         except requests.exceptions.HTTPError as e:
             if response.status_code == 409:
-                logging.info(f"⚠ Folder '{folder_name}' already exists")
+                logging.info(f"⚠ Folder '{folder_name}' already exists in '{parent_path}'")
                 return True
             else:
-                logging.info(f"✗ Failed to create folder: {e}")
+                logging.info(f"✗ Failed to create folder '{folder_name}': {e}")
                 if hasattr(response, 'text'):
                     logging.info(f"  Response: {response.text}")
                 return False
@@ -241,7 +316,17 @@ class TM1APIClient:
 
     def upload_file_from_path(self, folder_name: str, file_path: str,
                               parent_path: str = "Files") -> bool:
-        """Read a file from disk and upload it to TM1."""
+        """
+        Read a file from disk and upload it to TM1.
+
+        Args:
+            folder_name: Target folder name or nested path (e.g., "Folder1/Folder2")
+            file_path: Path to file on disk
+            parent_path: Parent path in TM1
+
+        Returns:
+            True if successful, False otherwise
+        """
         file_name = os.path.basename(file_path)
 
         try:
@@ -256,11 +341,21 @@ class TM1APIClient:
             logging.info(f"✗ Failed to read file: {e}")
             return False
 
+        # Determine final folder path for upload
+        if '/' in folder_name:
+            # For nested paths, the final folder is the last segment
+            final_folder = folder_name.split('/')[-1]
+            # Build the parent path including all but the last folder
+            upload_parent_path = f"{parent_path}/{'/'.join(folder_name.split('/')[:-1])}"
+        else:
+            final_folder = folder_name
+            upload_parent_path = parent_path
+
         return self._create_and_upload_file(
-            folder_name=folder_name,
+            folder_name=final_folder,
             file_name=file_name,
             content=content,
-            parent_path=parent_path
+            parent_path=upload_parent_path
         )
 
     def create_and_upload_file(self, folder_name: str, file_name: str,
@@ -276,8 +371,12 @@ class TM1APIClient:
     def _create_and_upload_file(self, folder_name: str, file_name: str,
                                 content: bytes, parent_path: str = "Files") -> bool:
         """Create a document and upload content to TM1."""
+        # Build the proper Contents() chain
+        parent_contents_path = self._build_contents_path(parent_path)
+        folder_contents_path = f"{parent_contents_path}/Contents('{folder_name}')"
+
         # Create the document
-        create_file_url = f"{self.host_url}/api/{self.tenant}/v0/tm1/{self.database}/api/v1/Contents('{parent_path}')/Contents('{folder_name}')/Contents"
+        create_file_url = f"{self.host_url}/api/{self.tenant}/v0/tm1/{self.database}/api/v1/{folder_contents_path}/Contents"
 
         payload = {
             "@odata.type": "#ibm.tm1.api.v1.Document",
@@ -315,7 +414,7 @@ class TM1APIClient:
             return False
 
         # Upload file contents
-        file_contents_url = f"{self.host_url}/api/{self.tenant}/v0/tm1/{self.database}/api/v1/Contents('{parent_path}')/Contents('{folder_name}')/Contents('{file_name}')/Content"
+        file_contents_url = f"{self.host_url}/api/{self.tenant}/v0/tm1/{self.database}/api/v1/{folder_contents_path}/Contents('{file_name}')/Content"
 
         headers = {
             "Content-Type": "application/octet-stream"
@@ -391,7 +490,7 @@ def main(cfg: ConfigParser, args: dict) -> int:
 
     try:
         if args['create-folder']:
-            # Create folder
+            # Create folder (supports nested paths)
             folder_name = args['<folder_name>']
             success = client.create_folder(folder_name=folder_name, parent_path=parent_path)
 
@@ -400,7 +499,7 @@ def main(cfg: ConfigParser, args: dict) -> int:
             file_path = args['<file_path>']
             folder_name = args['<folder_name>']
 
-            # Create folder if it doesn't exist
+            # Create folder if it doesn't exist (supports nested paths)
             client.create_folder(folder_name=folder_name, parent_path=parent_path)
 
             # Upload the file
@@ -409,6 +508,9 @@ def main(cfg: ConfigParser, args: dict) -> int:
                 file_path=file_path,
                 parent_path=parent_path
             )
+
+        elapsed_time = time.time() - start_time
+        logging.info(f"⏱ Operation completed in {elapsed_time:.2f} seconds")
     finally:
         client.close()
 

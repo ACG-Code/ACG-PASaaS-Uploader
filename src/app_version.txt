@@ -2,8 +2,8 @@
 #
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 0, 0, 6),
-    prodvers=(1, 0, 0, 6),
+    filevers=(1, 0, 1, 8),
+    prodvers=(1, 0, 1, 8),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -17,13 +17,13 @@ VSVersionInfo(
         '040904B0',
         [
           StringStruct('CompanyName', 'Application Consulting Group, Inc.'),
-          StringStruct('FileDescription', 'ACG SaaS Uploader'),
-          StringStruct('FileVersion', '1.0.0.6'),
-          StringStruct('InternalName', 'ACG SaaS Uploader'),
+          StringStruct('FileDescription', 'ACG_SaaS_Uploader'),
+          StringStruct('FileVersion', '1.0.1.8'),
+          StringStruct('InternalName', 'ACG_SaaS_Uploader'),
           StringStruct('LegalCopyright', '2025 Application Consulting Group, Inc.'),
           StringStruct('OriginalFilename', 'main.py'),
-          StringStruct('ProductName', 'ACG SaaS Uploader'),
-          StringStruct('ProductVersion', '1.0.0.6')
+          StringStruct('ProductName', 'ACG_SaaS_Uploader'),
+          StringStruct('ProductVersion', '1.0.1.8')
         ]
       )
     ]),
