@@ -43,8 +43,8 @@ This utility will upload files to Planning Analytics Software as a Service (PA S
     ### Update config.ini with your PA SaaS details:
     
     [PA_SaaS]
-    base_url = https://your-pa-saas-url
+    host = https://your-pa-saas-url
     api_key = your_api_key
     tenant = your_tenant
-    database = your_tm1_database)Name
+    database = your_tm1_database_name
     
