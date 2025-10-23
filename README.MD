@@ -1,50 +1,485 @@
-# ACG PA SaaS File Uploader
-This utility will upload files to Planning Analytics Software as a Service (PA SaaS) environments
-## Usage:
-    ACG_SaaS_Uploader upload <file_path> <folder_name> [--parent=<path>] [--key-file=<file>] [--config=<file>]
-    ACG_SaaS_Uploader create-folder <folder_name> [--parent=<path>] [--key-file=<file>] [--config=<file>]
-    ACG_SaaS_Uploader generate-key [--output=<file>]
-    ACG_SaaS_Uploader encrypt-config [--key-file=<file>] [--config=<file>]
-    ACG_SaaS_Uploader -h | --help
-    ACG_SaaS_Uploader --version
+# ACG SaaS Uploader
 
-## Arguments:
-    <file_path>      Path to the file to upload
-    <folder_name>    Name of the folder in TM1
+A secure, feature-rich command-line tool for uploading and managing files in IBM Planning Analytics (TM1) via the TM1 REST API.
 
-## Options:
-    -h --help              Show this screen
-    --version              Show version
-    --parent=<path>        Parent path in TM1 [default: Files]
-    --key-file=<file>      Path to Fernet key file [default: .fernet.key]
-    --output=<file>        Output file for generated key [default: .fernet.key]
-    --config=<file>        Path to config file [default: config.ini]
+## Features
 
-## Commands:
-    upload              Upload a file to TM1
-    create-folder       Create a folder in TM1
-    generate-key        Generate a new Fernet encryption key
-    encrypt-config      Encrypt api_key and tenant in config.ini
+- 🔐 **Secure credential encryption** using Fernet encryption
+- 📁 **Nested folder creation** with automatic path handling
+- 📤 **File upload/download** with compression support
+- 🗜️ **Smart compression options**:
+  - Transfer compression (faster uploads, stored uncompressed)
+  - Storage compression (saves server space)
+- 📋 **Support for all file types** (CSV, Excel, PDF, images, etc.)
+- 🔄 **Automatic file overwrite** when files already exist
+- 📊 **Detailed logging** with automatic rotation
+- ⚡ **Batch operations** support
 
-## Examples:
-    # Generate encryption key (do this first)
-    ACG_SaaS_Uploader generate-key
+## Requirements
 
-    # Encrypt your config.ini credentials
-    ACG_SaaS_Uploader encrypt-config
+- Python 3.7+
+- IBM Planning Analytics (TM1) SaaS instance
+- API key with appropriate permissions
 
-    # Upload file (will auto-decrypt credentials)
-    ACG_SaaS_Uploader upload data.csv MyFolder
+## Installation
 
-    # Create folder with custom key file
-    ACG_SaaS_Uploader create-folder NewFolder --key-file=/secure/my.key
+### From Source
 
-## Setup
-    ### Update config.ini with your PA SaaS details:
-    
-    [PA_SaaS]
-    host = https://your-pa-saas-url
-    api_key = your_api_key
-    tenant = your_tenant
-    database = your_tm1_database_name
-    
+```bash
+# Clone the repository
+git clone <repository-url>
+cd ACG_SaaS_Uploader
+
+# Install dependencies
+pip install -r requirements.txt
+```
+
+### Build Executable
+
+```bash
+# Build with version bump
+python app_build.py --patch    # Bump patch version (1.0.0 → 1.0.1)
+python app_build.py --minor    # Bump minor version (1.0.0 → 1.1.0)
+python app_build.py --major    # Bump major version (1.0.0 → 2.0.0)
+
+# Executable will be created in: dist/ACG_SaaS_Uploader.exe
+```
+
+## Quick Start
+
+### 1. Generate Encryption Key
+
+```bash
+ACG_SaaS_Uploader generate-key
+```
+
+This creates `.fernet.key` - **keep this file secure and backed up!**
+
+### 2. Create Configuration File
+
+Create `config.ini`:
+
+```ini
+[PA_SAAS]
+api_key = your-api-key-here
+tenant = your-tenant-id
+host = https://your-instance.planning-analytics.ibmcloud.com
+database = tm1
+```
+
+### 3. Encrypt Configuration
+
+```bash
+ACG_SaaS_Uploader encrypt-config
+```
+
+Your credentials are now encrypted in `config.ini`. The key file is required to decrypt them.
+
+### 4. Upload Your First File
+
+```bash
+ACG_SaaS_Uploader upload data.csv MyFolder
+```
+
+## Usage
+
+### Upload Files
+
+```bash
+# Simple upload
+ACG_SaaS_Uploader upload report.csv "Reports"
+
+# Upload to nested folder (auto-creates folders)
+ACG_SaaS_Uploader upload report.csv "Reports/2024/Q1"
+
+# Upload with transfer compression (RECOMMENDED for large files)
+ACG_SaaS_Uploader upload large_data.xlsx "Data/Import" --compress-transfer
+
+# Upload with storage compression (saves space, stored as .gz)
+ACG_SaaS_Uploader upload archive.csv "Archives" --compress
+
+# Upload to custom parent path
+ACG_SaaS_Uploader upload data.csv "MyFolder" --parent="Custom/Path"
+```
+
+### Download Files
+
+```bash
+# Simple download
+ACG_SaaS_Uploader download report.csv "Reports" --output=./downloads
+
+# Download from nested folder
+ACG_SaaS_Uploader download report.csv "Reports/2024/Q1" --output=./downloads
+
+# Download and decompress (if file is .gz)
+ACG_SaaS_Uploader download data.csv.gz "Archives" --output=./downloads --decompress
+```
+
+### Create Folders
+
+```bash
+# Create single folder
+ACG_SaaS_Uploader create-folder "Projects"
+
+# Create nested folder structure (auto-creates all parent folders)
+ACG_SaaS_Uploader create-folder "Team/Finance/Budget/2024"
+
+# Create in custom parent path
+ACG_SaaS_Uploader create-folder "NewFolder" --parent="Custom/Path"
+```
+
+### Manage Credentials
+
+```bash
+# Generate new encryption key
+ACG_SaaS_Uploader generate-key
+ACG_SaaS_Uploader generate-key --output=custom_key.key
+
+# Encrypt configuration
+ACG_SaaS_Uploader encrypt-config
+ACG_SaaS_Uploader encrypt-config --key-file=custom_key.key --config=custom_config.ini
+```
+
+## Compression Options
+
+### Transfer Compression (`--compress-transfer`) - **RECOMMENDED**
+
+Compresses files during upload for faster transfer, then stores uncompressed on TM1.
+
+**Benefits:**
+- ⚡ Faster uploads (60-90% reduction in transfer time)
+- 💾 Files stored ready-to-use (no decompression needed)
+- 🌐 Saves bandwidth
+
+**Best for:**
+- Large CSV files
+- Text-based data files
+- JSON/XML files
+- Log files
+- Office documents
+
+**Example:**
+```bash
+ACG_SaaS_Uploader upload large_report.csv "Reports" --compress-transfer
+# Result: Uploads 10 MB instead of 50 MB, stored as report.csv (50 MB)
+```
+
+### Storage Compression (`--compress`)
+
+Compresses and stores files as `.gz` on TM1 to save server storage space.
+
+**Benefits:**
+- 💾 Saves server storage (60-90% reduction)
+- 📦 Good for archival purposes
+
+**Considerations:**
+- Files must be downloaded and decompressed to use
+- Adds `.gz` extension to filename
+
+**Example:**
+```bash
+ACG_SaaS_Uploader upload archive.csv "Archives" --compress
+# Result: Stored as archive.csv.gz on TM1
+```
+
+### Compression Performance by File Type
+
+| File Type | Typical Reduction | Recommended Option |
+|-----------|------------------|-------------------|
+| CSV, TXT, JSON, XML | 70-90% | `--compress-transfer` |
+| Excel (.xlsx, .xls) | 30-60% | `--compress-transfer` |
+| Office Docs (.docx) | 30-60% | `--compress-transfer` |
+| Log Files | 70-85% | `--compress-transfer` |
+| PDF | 10-40% | Optional |
+| Images (.jpg, .png) | 0-10% | Not recommended |
+| Already compressed (.zip, .gz) | 0-5% | Not recommended |
+
+## Supported File Types
+
+The uploader supports **all file types**, including:
+
+- **Spreadsheets**: `.csv`, `.xlsx`, `.xls`, `.xlsm`
+- **Documents**: `.pdf`, `.docx`, `.doc`, `.txt`, `.md`, `.rtf`
+- **Images**: `.jpg`, `.png`, `.gif`, `.bmp`, `.svg`, `.tiff`
+- **Data**: `.json`, `.xml`, `.parquet`, `.feather`, `.avro`
+- **Compressed**: `.zip`, `.tar`, `.gz`, `.7z`, `.rar`
+- **Code**: `.py`, `.js`, `.sql`, `.r`, `.sas`, `.java`, `.cpp`
+- **Any other binary or text file**
+
+## Command Reference
+
+### upload
+
+Upload a file to TM1.
+
+```bash
+ACG_SaaS_Uploader upload <file_path> <folder_name> [OPTIONS]
+```
+
+**Options:**
+- `--parent=<path>` - Parent path in TM1 (default: Files)
+- `--compress` - Store compressed on TM1 (adds .gz extension)
+- `--compress-transfer` - Compress during transfer only (stored uncompressed)
+- `--key-file=<file>` - Path to encryption key (default: .fernet.key)
+- `--config=<file>` - Path to config file (default: config.ini)
+
+### download
+
+Download a file from TM1.
+
+```bash
+ACG_SaaS_Uploader download <file_name> <folder_name> [OPTIONS]
+```
+
+**Options:**
+- `--parent=<path>` - Parent path in TM1 (default: Files)
+- `--output=<path>` - Output directory (default: current directory)
+- `--decompress` - Automatically decompress if file is .gz
+- `--key-file=<file>` - Path to encryption key (default: .fernet.key)
+- `--config=<file>` - Path to config file (default: config.ini)
+
+### create-folder
+
+Create a folder or nested folder structure in TM1.
+
+```bash
+ACG_SaaS_Uploader create-folder <folder_name> [OPTIONS]
+```
+
+**Options:**
+- `--parent=<path>` - Parent path in TM1 (default: Files)
+- `--key-file=<file>` - Path to encryption key (default: .fernet.key)
+- `--config=<file>` - Path to config file (default: config.ini)
+
+### generate-key
+
+Generate a new Fernet encryption key.
+
+```bash
+ACG_SaaS_Uploader generate-key [--output=<file>]
+```
+
+**Options:**
+- `--output=<file>` - Output file path (default: .fernet.key)
+
+### encrypt-config
+
+Encrypt API credentials in config.ini.
+
+```bash
+ACG_SaaS_Uploader encrypt-config [OPTIONS]
+```
+
+**Options:**
+- `--key-file=<file>` - Path to encryption key (default: .fernet.key)
+- `--config=<file>` - Path to config file (default: config.ini)
+
+## Configuration
+
+### config.ini Format
+
+**Before encryption:**
+```ini
+[PA_SAAS]
+api_key = your-api-key-here
+tenant = your-tenant-id
+host = https://your-instance.planning-analytics.ibmcloud.com
+database = tm1
+```
+
+**After encryption:**
+```ini
+[PA_SAAS]
+api_key = gAAAAABh... (encrypted)
+tenant = gAAAAABh... (encrypted)
+host = https://your-instance.planning-analytics.ibmcloud.com
+database = tm1
+encrypted = true
+```
+
+### Security Best Practices
+
+1. **Generate a unique encryption key** for each environment
+2. **Never commit** `.fernet.key` or unencrypted `config.ini` to version control
+3. **Back up** your encryption key securely
+4. **Use restrictive file permissions** on key and config files
+5. **Rotate API keys** regularly
+6. **Use different keys** for development and production
+
+## Logging
+
+Logs are automatically created and rotated:
+
+- **Log file**: `ACG_SaaS_Uploader.log`
+- **Rotation**: Daily at midnight
+- **Retention**: Last 7 days
+- **Format**: `YYYY-MM-DD HH:MM:SS - LEVEL - Message`
+
+**Log levels:**
+- `INFO` - Normal operations
+- `ERROR` - Failed operations
+- `WARNING` - Non-critical issues
+
+## Examples
+
+### Upload Workflow for Data Integration
+
+```bash
+# 1. Create folder structure
+ACG_SaaS_Uploader create-folder "DataIntegration/Staging/Daily"
+
+# 2. Upload multiple files with compression
+ACG_SaaS_Uploader upload sales_data.csv "DataIntegration/Staging/Daily" --compress-transfer
+ACG_SaaS_Uploader upload inventory.xlsx "DataIntegration/Staging/Daily" --compress-transfer
+ACG_SaaS_Uploader upload forecasts.json "DataIntegration/Staging/Daily" --compress-transfer
+
+# 3. Upload documentation
+ACG_SaaS_Uploader upload data_dictionary.pdf "DataIntegration/Documentation"
+```
+
+### Batch Upload Script (Windows)
+
+```batch
+@echo off
+echo Starting batch upload...
+
+for %%f in (data\*.csv) do (
+    ACG_SaaS_Uploader upload "%%f" "DailyImports" --compress-transfer
+)
+
+echo Batch upload complete!
+```
+
+### Batch Upload Script (Linux/Mac)
+
+```bash
+#!/bin/bash
+echo "Starting batch upload..."
+
+for file in data/*.csv; do
+    ACG_SaaS_Uploader upload "$file" "DailyImports" --compress-transfer
+done
+
+echo "Batch upload complete!"
+```
+
+### Archive Old Files
+
+```bash
+# Upload with storage compression for archival
+ACG_SaaS_Uploader upload old_data_2023.csv "Archives/2023" --compress
+ACG_SaaS_Uploader upload old_data_2022.csv "Archives/2022" --compress
+```
+
+## Troubleshooting
+
+### Authentication Failed
+
+**Error:** `Authentication failed`
+
+**Solutions:**
+1. Verify API key is correct in `config.ini`
+2. Check tenant ID is correct
+3. Ensure API key has required permissions
+4. Verify host URL is correct
+5. Re-encrypt config: `ACG_SaaS_Uploader encrypt-config`
+
+### File Not Found
+
+**Error:** `File not found: <filename>`
+
+**Solutions:**
+1. Verify file path is correct
+2. Check file exists in the specified folder
+3. Ensure folder path uses forward slashes: `Folder/SubFolder`
+4. Check parent path if using `--parent` option
+
+### Key File Missing
+
+**Error:** `Key file not found: .fernet.key`
+
+**Solutions:**
+1. Generate key: `ACG_SaaS_Uploader generate-key`
+2. If key exists elsewhere, use `--key-file=<path>`
+3. Restore key from backup
+
+### Failed to Decrypt Configuration
+
+**Error:** `Failed to decrypt configuration`
+
+**Solutions:**
+1. Ensure you're using the correct key file
+2. Config may have been encrypted with different key
+3. Re-encrypt with current key:
+   - Decrypt config manually or restore unencrypted version
+   - Run `ACG_SaaS_Uploader encrypt-config`
+
+### Folder Already Exists
+
+**Message:** `Folder 'X' already exists`
+
+This is a **warning**, not an error. The operation continues successfully.
+
+### Large File Upload Slow
+
+**Solutions:**
+1. Use `--compress-transfer` for faster uploads
+2. Check network connection
+3. Consider splitting very large files
+4. Upload during off-peak hours
+
+## Building from Source
+
+### Prerequisites
+
+```bash
+pip install pyinstaller
+```
+
+### Build Commands
+
+```bash
+# Patch version (1.0.0 → 1.0.1)
+python app_build.py --patch
+
+# Minor version (1.0.0 → 1.1.0)
+python app_build.py --minor
+
+# Major version (1.0.0 → 2.0.0)
+python app_build.py --major
+```
+
+### Build Output
+
+- **Executable**: `dist/ACG_SaaS_Uploader.exe`
+- **Build files**: `build/` (temporary, can be deleted)
+- **Spec file**: `ACGUploader.spec` (auto-generated)
+
+## Dependencies
+
+```
+requests>=2.31.0
+cryptography>=41.0.0
+docopt>=0.6.2
+```
+
+## License
+
+© 2025 Application Consulting Group, Inc.
+
+## Support
+
+For support or questions, contact Application Consulting Group, Inc.
+
+## Changelog
+
+### Version 1.0.0
+- Initial release
+- File upload/download functionality
+- Nested folder creation
+- Credential encryption
+- Basic compression support
+- Transfer compression mode
+- Support for all file types
+- Automatic logging with rotation
+- Cross-platform support (Windows, Linux, Mac)

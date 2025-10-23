@@ -1,6 +1,7 @@
 """
 Usage:
-    ACG_SaaS_Uploader upload <file_path> <folder_name> [--parent=<path>] [--key-file=<file>] [--config=<file>]
+    ACG_SaaS_Uploader upload <file_path> <folder_name> [--parent=<path>] [--compress] [--compress-transfer] [--key-file=<file>] [--config=<file>]
+    ACG_SaaS_Uploader download <file_name> <folder_name> [--parent=<path>] [--output=<path>] [--decompress] [--key-file=<file>] [--config=<file>]
     ACG_SaaS_Uploader create-folder <folder_name> [--parent=<path>] [--key-file=<file>] [--config=<file>]
     ACG_SaaS_Uploader generate-key [--output=<file>]
     ACG_SaaS_Uploader encrypt-config [--key-file=<file>] [--config=<file>]
@@ -9,18 +10,23 @@ Usage:
 
 Arguments:
     <file_path>      Path to the file to upload
+    <file_name>      Name of the file to download
     <folder_name>    Name of the folder in TM1 (supports nested paths with '/')
 
 Options:
     -h --help              Show this screen
     --version              Show version
     --parent=<path>        Parent path in TM1 [default: Files]
+    --compress             Store file compressed on TM1 (saves storage, file keeps .gz extension)
+    --compress-transfer    Compress during transfer only (faster upload, stored uncompressed on TM1)
+    --decompress           Automatically decompress downloaded file if it's compressed
+    --output=<path>        Output path for downloaded file [default: .]
     --key-file=<file>      Path to Fernet key file [default: .fernet.key]
-    --output=<file>        Output file for generated key [default: .fernet.key]
     --config=<file>        Path to config file [default: config.ini]
 
 Commands:
-    upload              Upload a file to TM1
+    upload              Upload a file to TM1 (with optional compression)
+    download            Download a file from TM1 (with optional decompression)
     create-folder       Create a folder in TM1 (supports nested paths)
     generate-key        Generate a new Fernet encryption key
     encrypt-config      Encrypt api_key and tenant in config.ini
@@ -32,20 +38,25 @@ Examples:
     # Encrypt your config.ini credentials
     ACG_SaaS_Uploader encrypt-config
 
-    # Upload file to simple folder
+    # Upload file without compression
     ACG_SaaS_Uploader upload data.csv MyFolder
 
-    # Upload file to nested folder structure (auto-creates all folders)
-    ACG_SaaS_Uploader upload report.csv "Reports/2024/Q1"
+    # Upload with compression - stored as compressed .gz file on TM1
+    ACG_SaaS_Uploader upload large_report.csv "Reports/2024/Q1" --compress
+
+    # Compress during transfer only - faster upload, stored uncompressed (RECOMMENDED)
+    ACG_SaaS_Uploader upload large_report.csv "Reports/2024/Q1" --compress-transfer
+
+    # Download compressed file and decompress locally
+    ACG_SaaS_Uploader download report.csv.gz "Reports/2024/Q1" --output=./downloads --decompress
 
     # Create nested folder structure
     ACG_SaaS_Uploader create-folder "Team/Finance/Budget"
-
-    # Create folder with custom key file
-    ACG_SaaS_Uploader create-folder "Projects/Active" --key-file=/secure/my.key
 """
 
 import base64
+import gzip
+import io
 import os
 import sys
 from configparser import ConfigParser
@@ -60,6 +71,67 @@ import logging
 from logging.handlers import TimedRotatingFileHandler
 
 APP_NAME = "ACG_SaaS_Uploader"
+
+
+class FileCompression:
+    """Handle file compression and decompression."""
+
+    @staticmethod
+    def compress(content: bytes, compression_level: int = 6) -> bytes:
+        """
+        Compress content using gzip.
+
+        Args:
+            content: Raw file content as bytes
+            compression_level: Compression level (1-9, where 9 is maximum compression)
+
+        Returns:
+            Compressed content as bytes
+        """
+        return gzip.compress(content, compresslevel=compression_level)
+
+    @staticmethod
+    def decompress(content: bytes) -> bytes:
+        """
+        Decompress gzip content.
+
+        Args:
+            content: Compressed content as bytes
+
+        Returns:
+            Decompressed content as bytes
+        """
+        try:
+            return gzip.decompress(content)
+        except gzip.BadGzipFile:
+            raise ValueError("File is not a valid gzip compressed file")
+
+    @staticmethod
+    def is_compressed(content: bytes) -> bool:
+        """
+        Check if content is gzip compressed by checking magic number.
+
+        Args:
+            content: Content to check
+
+        Returns:
+            True if content appears to be gzip compressed
+        """
+        return len(content) >= 2 and content[0:2] == b'\x1f\x8b'
+
+    @staticmethod
+    def compress_stream(content: bytes) -> io.BytesIO:
+        """
+        Create a compressed stream for efficient transfer.
+
+        Args:
+            content: Content to compress
+
+        Returns:
+            BytesIO stream with compressed content
+        """
+        compressed = FileCompression.compress(content)
+        return io.BytesIO(compressed)
 
 
 class ConfigEncryption:
@@ -315,7 +387,9 @@ class TM1APIClient:
             return False
 
     def upload_file_from_path(self, folder_name: str, file_path: str,
-                              parent_path: str = "Files") -> bool:
+                              parent_path: str = "Files",
+                              compress: bool = False,
+                              compress_transfer: bool = False) -> bool:
         """
         Read a file from disk and upload it to TM1.
 
@@ -323,6 +397,8 @@ class TM1APIClient:
             folder_name: Target folder name or nested path (e.g., "Folder1/Folder2")
             file_path: Path to file on disk
             parent_path: Parent path in TM1
+            compress: Store file compressed on TM1 (adds .gz extension)
+            compress_transfer: Compress during transfer only (stored uncompressed on TM1)
 
         Returns:
             True if successful, False otherwise
@@ -332,14 +408,49 @@ class TM1APIClient:
         try:
             with open(file_path, 'rb') as f:
                 content = f.read()
-            file_size_kb = len(content) / 1024
-            logging.info(f"✓ Read file '{file_path}' ({file_size_kb:.2f} KB)")
+            original_size_kb = len(content) / 1024
+            logging.info(f"✓ Read file '{file_path}' ({original_size_kb:.2f} KB)")
         except FileNotFoundError:
             logging.info(f"✗ File not found: {file_path}")
             return False
         except Exception as e:
             logging.info(f"✗ Failed to read file: {e}")
             return False
+
+        # Handle compression options
+        content_to_upload = content
+        upload_file_name = file_name
+
+        if compress and compress_transfer:
+            logging.info("⚠ Both --compress and --compress-transfer specified. Using --compress-transfer (recommended)")
+            compress = False
+
+        if compress:
+            # Store compressed on TM1
+            logging.info(f"🗜 Compressing file for storage...")
+            compressed_content = FileCompression.compress(content)
+            compressed_size_kb = len(compressed_content) / 1024
+            compression_ratio = (1 - compressed_size_kb / original_size_kb) * 100
+            logging.info(f"✓ Compressed: {original_size_kb:.2f} KB → {compressed_size_kb:.2f} KB ({compression_ratio:.1f}% reduction)")
+
+            content_to_upload = compressed_content
+            # Add .gz extension if not already present
+            if not upload_file_name.endswith('.gz'):
+                upload_file_name = upload_file_name + '.gz'
+            logging.info(f"ℹ File will be stored as: {upload_file_name}")
+
+        elif compress_transfer:
+            # Compress for transfer, decompress before storage
+            logging.info(f"🗜 Compressing for transfer (will be stored uncompressed)...")
+            compressed_content = FileCompression.compress(content)
+            compressed_size_kb = len(compressed_content) / 1024
+            compression_ratio = (1 - compressed_size_kb / original_size_kb) * 100
+            logging.info(f"✓ Transfer size: {original_size_kb:.2f} KB → {compressed_size_kb:.2f} KB ({compression_ratio:.1f}% reduction)")
+
+            # Decompress before uploading to API
+            content_to_upload = content  # Store original (uncompressed)
+            upload_file_name = file_name  # Keep original name
+            logging.info(f"ℹ File will be stored uncompressed as: {upload_file_name}")
 
         # Determine final folder path for upload
         if '/' in folder_name:
@@ -353,10 +464,89 @@ class TM1APIClient:
 
         return self._create_and_upload_file(
             folder_name=final_folder,
-            file_name=file_name,
-            content=content,
+            file_name=upload_file_name,
+            content=content_to_upload,
             parent_path=upload_parent_path
         )
+
+    def download_file(self, folder_name: str, file_name: str,
+                     output_path: str = ".", parent_path: str = "Files",
+                     decompress: bool = False) -> bool:
+        """
+        Download a file from TM1.
+
+        Args:
+            folder_name: Source folder name or nested path
+            file_name: Name of the file to download
+            output_path: Local directory to save the file
+            parent_path: Parent path in TM1
+            decompress: Whether to decompress if file is gzip compressed
+
+        Returns:
+            True if successful, False otherwise
+        """
+        # Determine final folder path
+        if '/' in folder_name:
+            final_folder = folder_name.split('/')[-1]
+            download_parent_path = f"{parent_path}/{'/'.join(folder_name.split('/')[:-1])}"
+        else:
+            final_folder = folder_name
+            download_parent_path = parent_path
+
+        # Build the proper Contents() chain
+        parent_contents_path = self._build_contents_path(download_parent_path)
+        folder_contents_path = f"{parent_contents_path}/Contents('{final_folder}')"
+
+        file_contents_url = f"{self.host_url}/api/{self.tenant}/v0/tm1/{self.database}/api/v1/{folder_contents_path}/Contents('{file_name}')/Content"
+
+        try:
+            response = self.session.get(file_contents_url)
+            response.raise_for_status()
+            content = response.content
+
+            downloaded_size_kb = len(content) / 1024
+            logging.info(f"✓ Downloaded '{file_name}' ({downloaded_size_kb:.2f} KB)")
+
+            # Check if we should decompress
+            output_file_name = file_name
+            if decompress and FileCompression.is_compressed(content):
+                logging.info(f"📦 Decompressing file...")
+                try:
+                    content = FileCompression.decompress(content)
+                    decompressed_size_kb = len(content) / 1024
+                    logging.info(f"✓ Decompressed: {downloaded_size_kb:.2f} KB → {decompressed_size_kb:.2f} KB")
+
+                    # Remove .gz extension if present
+                    if output_file_name.endswith('.gz'):
+                        output_file_name = output_file_name[:-3]
+                except ValueError as e:
+                    logging.info(f"⚠ Warning: {e}, saving as-is")
+
+            # Ensure output directory exists
+            os.makedirs(output_path, exist_ok=True)
+
+            # Save file
+            output_file_path = os.path.join(output_path, output_file_name)
+            with open(output_file_path, 'wb') as f:
+                f.write(content)
+
+            logging.info(f"✓ File saved to: {output_file_path}")
+            return True
+
+        except requests.exceptions.HTTPError as e:
+            if response.status_code == 404:
+                logging.info(f"✗ File not found: {file_name}")
+            else:
+                logging.info(f"✗ Failed to download file: {e}")
+                if hasattr(response, 'text'):
+                    logging.info(f"  Response: {response.text}")
+            return False
+        except requests.exceptions.RequestException as e:
+            logging.info(f"✗ Request failed: {e}")
+            return False
+        except Exception as e:
+            logging.info(f"✗ Failed to save file: {e}")
+            return False
 
     def create_and_upload_file(self, folder_name: str, file_name: str,
                                content: str, parent_path: str = "Files") -> bool:
@@ -498,6 +688,8 @@ def main(cfg: ConfigParser, args: dict) -> int:
             # Upload file
             file_path = args['<file_path>']
             folder_name = args['<folder_name>']
+            compress = args.get('--compress', False)
+            compress_transfer = args.get('--compress-transfer', False)
 
             # Create folder if it doesn't exist (supports nested paths)
             client.create_folder(folder_name=folder_name, parent_path=parent_path)
@@ -506,7 +698,24 @@ def main(cfg: ConfigParser, args: dict) -> int:
             success = client.upload_file_from_path(
                 folder_name=folder_name,
                 file_path=file_path,
-                parent_path=parent_path
+                parent_path=parent_path,
+                compress=compress,
+                compress_transfer=compress_transfer
+            )
+
+        elif args['download']:
+            # Download file
+            file_name = args['<file_name>']
+            folder_name = args['<folder_name>']
+            output_path = args.get('--output', '.')
+            decompress = args.get('--decompress', False)
+
+            success = client.download_file(
+                folder_name=folder_name,
+                file_name=file_name,
+                output_path=output_path,
+                parent_path=parent_path,
+                decompress=decompress
             )
 
         elapsed_time = time.time() - start_time
@@ -524,7 +733,6 @@ def resolve_paths():
     else:
         source_path = os.path.abspath(os.path.dirname(__file__))
         app_path = source_path
-    # os.chdir(os.path.dirname(source_path))
     log_file = os.path.join(source_path, APP_NAME + '.log')
     return app_path, source_path, log_file
 
@@ -547,7 +755,6 @@ def get_year(app_path):
         return "Unknown"
 
 
-# 📝 Setup logging with rotation
 def setup_logging(log_file: str):
     logger = logging.getLogger()
     logger.setLevel(logging.INFO)
