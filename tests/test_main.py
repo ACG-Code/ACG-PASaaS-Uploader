@@ -19,7 +19,7 @@ import pytest
 # Import the module to test
 sys.path.insert(0, os.path.dirname(__file__))
 import main
-from main import FileCompression, ConfigEncryption, TM1APIClient, upload_directory
+from main import FileCompression, ConfigEncryption, TM1APIClient, upload_directory, Debouncer, UploadHandler
 
 
 class TestFileCompression:
@@ -241,6 +241,58 @@ class TestConfigEncryption:
         ConfigEncryption.encrypt_config(str(config_file), str(key_file))
 
         # Should not re-encrypt
+
+    def test_load_config_named_profile(self, tmp_path):
+        """Test loading a named profile section."""
+        config_file = tmp_path / "config.ini"
+
+        config = ConfigParser()
+        config['PA_SAAS'] = {'api_key': 'default_key', 'tenant': 'default', 'host': 'https://default.com', 'database': 'tm1'}
+        config['prod'] = {'api_key': 'prod_key', 'tenant': 'prod_tenant', 'host': 'https://prod.com', 'database': 'tm1'}
+        config['dev'] = {'api_key': 'dev_key', 'tenant': 'dev_tenant', 'host': 'https://dev.com', 'database': 'tm1'}
+        with open(config_file, 'w') as f:
+            config.write(f)
+
+        prod_config = ConfigEncryption.load_config(str(config_file), section='prod')
+        dev_config = ConfigEncryption.load_config(str(config_file), section='dev')
+
+        assert prod_config.get('prod', 'api_key') == 'prod_key'
+        assert dev_config.get('dev', 'api_key') == 'dev_key'
+
+    def test_load_config_missing_profile_raises(self, tmp_path):
+        """Test that a missing profile raises ValueError."""
+        config_file = tmp_path / "config.ini"
+        config = ConfigParser()
+        config['PA_SAAS'] = {'api_key': 'k', 'tenant': 't', 'host': 'h', 'database': 'd'}
+        with open(config_file, 'w') as f:
+            config.write(f)
+
+        with pytest.raises(ValueError, match=r'\[staging\]'):
+            ConfigEncryption.load_config(str(config_file), section='staging')
+
+    def test_encrypt_config_named_profile(self, tmp_path):
+        """Test encrypting a named profile section only."""
+        config_file = tmp_path / "config.ini"
+        key_file = tmp_path / "test.key"
+
+        config = ConfigParser()
+        config['PA_SAAS'] = {'api_key': 'default_key', 'tenant': 'default_tenant', 'host': 'h', 'database': 'd'}
+        config['prod'] = {'api_key': 'prod_key', 'tenant': 'prod_tenant', 'host': 'h', 'database': 'd'}
+        with open(config_file, 'w') as f:
+            config.write(f)
+
+        ConfigEncryption.generate_key(str(key_file))
+        ConfigEncryption.encrypt_config(str(config_file), str(key_file), section='prod')
+
+        result = ConfigParser()
+        result.read(config_file)
+
+        # prod section encrypted
+        assert result.get('prod', 'encrypted') == 'true'
+        assert result.get('prod', 'api_key') != 'prod_key'
+        # PA_SAAS section untouched
+        assert not result.has_option('PA_SAAS', 'encrypted')
+        assert result.get('PA_SAAS', 'api_key') == 'default_key'
 
 
 class TestTM1APIClient:
@@ -623,6 +675,196 @@ class TestMainFunction:
         result = main.main(config, args)
         assert result == 0
         assert mock_client.upload_file_from_path.call_count == 2
+
+    @patch('main.Observer')
+    @patch('main.TM1APIClient')
+    def test_main_watch(self, mock_client_class, mock_observer_class, tmp_path):
+        """Test main() watch command starts an observer and exits cleanly on KeyboardInterrupt."""
+        mock_client = MagicMock()
+        mock_client_class.return_value = mock_client
+
+        mock_observer = MagicMock()
+        mock_observer.is_alive.side_effect = [True, KeyboardInterrupt]
+        mock_observer_class.return_value = mock_observer
+
+        config = ConfigParser()
+        config['PA_SAAS'] = {
+            'api_key': 'test_key',
+            'tenant': 'test_tenant',
+            'host': 'https://test.com',
+            'database': 'tm1'
+        }
+
+        args = {
+            'generate-key': False,
+            'encrypt-config': False,
+            'upload': False,
+            'watch': True,
+            'download': False,
+            'create-folder': False,
+            '<watch_path>': str(tmp_path),
+            '<folder_name>': 'TestFolder',
+            '--parent': 'Files',
+            '--patterns': '*.csv',
+            '--on-events': 'created,modified',
+            '--compress': False,
+            '--compress-transfer': False,
+            '--recursive': False,
+            '--debounce': '0.5',
+            '--key-file': '.fernet.key',
+            '--config': 'config.ini'
+        }
+
+        result = main.main(config, args)
+        assert result == 0
+        mock_observer.start.assert_called_once()
+        mock_observer.stop.assert_called_once()
+
+    @patch('main.TM1APIClient')
+    def test_main_upload_with_profile(self, mock_client_class, tmp_path):
+        """Named profile section is used instead of PA_SAAS."""
+        test_file = tmp_path / "test.csv"
+        test_file.write_text("data")
+
+        mock_client = MagicMock()
+        mock_client.create_folder.return_value = True
+        mock_client.upload_file_from_path.return_value = True
+        mock_client_class.return_value = mock_client
+
+        config = ConfigParser()
+        config['prod'] = {
+            'api_key': 'prod_key',
+            'tenant': 'prod_tenant',
+            'host': 'https://prod.com',
+            'database': 'tm1'
+        }
+
+        args = {
+            'generate-key': False,
+            'encrypt-config': False,
+            'upload': True,
+            'watch': False,
+            'download': False,
+            'create-folder': False,
+            '<file_path>': str(test_file),
+            '<folder_name>': 'TestFolder',
+            '--parent': 'Files',
+            '--compress': False,
+            '--compress-transfer': False,
+            '--key-file': '.fernet.key',
+            '--config': 'config.ini'
+        }
+
+        result = main.main(config, args, section='prod')
+        assert result == 0
+        _, kwargs = mock_client_class.call_args
+        assert kwargs['api_key'] == 'prod_key'
+        assert kwargs['tenant'] == 'prod_tenant'
+
+
+class TestDebouncer:
+    """Tests for Debouncer class."""
+
+    def test_fires_after_quiet_period(self):
+        results = []
+        d = Debouncer(wait=0.05)
+        d.call('key', results.append, 'fired')
+        import time; time.sleep(0.15)
+        assert results == ['fired']
+
+    def test_collapses_rapid_calls(self):
+        results = []
+        d = Debouncer(wait=0.1)
+        for _ in range(5):
+            d.call('key', results.append, 'fired')
+        import time; time.sleep(0.25)
+        assert results == ['fired']
+
+    def test_independent_keys_fire_separately(self):
+        results = []
+        d = Debouncer(wait=0.05)
+        d.call('a', results.append, 'a')
+        d.call('b', results.append, 'b')
+        import time; time.sleep(0.2)
+        assert sorted(results) == ['a', 'b']
+
+    def test_cancel_all_prevents_firing(self):
+        results = []
+        d = Debouncer(wait=0.2)
+        d.call('key', results.append, 'fired')
+        d.cancel_all()
+        import time; time.sleep(0.35)
+        assert results == []
+
+
+class TestUploadHandler:
+    """Tests for UploadHandler."""
+
+    def _make_handler(self, tmp_path, patterns=None, on_events=None, debounce_wait=0.05, **kwargs):
+        client = MagicMock()
+        client.create_folder.return_value = True
+        client.upload_file_from_path.return_value = True
+        handler = UploadHandler(
+            client=client,
+            watch_path=str(tmp_path),
+            folder_name='MyFolder',
+            parent_path='Files',
+            patterns=patterns or ['*'],
+            on_events=on_events or {'created', 'modified'},
+            compress=False,
+            compress_transfer=False,
+            debounce_wait=debounce_wait,
+            **kwargs,
+        )
+        return handler, client
+
+    def test_upload_triggered_on_matching_file(self, tmp_path):
+        handler, client = self._make_handler(tmp_path)
+        f = tmp_path / 'data.csv'
+        f.write_text('x')
+        handler._dispatch('created', str(f))
+        import time; time.sleep(0.2)
+        client.upload_file_from_path.assert_called_once()
+
+    def test_pattern_filters_non_matching_file(self, tmp_path):
+        handler, client = self._make_handler(tmp_path, patterns=['*.csv'])
+        f = tmp_path / 'report.pdf'
+        f.write_text('x')
+        handler._dispatch('created', str(f))
+        import time; time.sleep(0.2)
+        client.upload_file_from_path.assert_not_called()
+
+    def test_event_filter_blocks_unwanted_event(self, tmp_path):
+        handler, client = self._make_handler(tmp_path, on_events={'created'})
+        f = tmp_path / 'data.csv'
+        f.write_text('x')
+        handler._dispatch('modified', str(f))
+        import time; time.sleep(0.2)
+        client.upload_file_from_path.assert_not_called()
+
+    def test_tm1_folder_root_file(self, tmp_path):
+        handler, _ = self._make_handler(tmp_path)
+        f = tmp_path / 'file.csv'
+        assert handler._tm1_folder(str(f)) == 'MyFolder'
+
+    def test_tm1_folder_subdirectory(self, tmp_path):
+        handler, _ = self._make_handler(tmp_path)
+        f = tmp_path / 'sub' / 'file.csv'
+        assert handler._tm1_folder(str(f)) == 'MyFolder/sub'
+
+    def test_tm1_folder_deep_subdirectory(self, tmp_path):
+        handler, _ = self._make_handler(tmp_path)
+        f = tmp_path / 'a' / 'b' / 'file.csv'
+        assert handler._tm1_folder(str(f)) == 'MyFolder/a/b'
+
+    def test_stop_cancels_pending_timers(self, tmp_path):
+        handler, client = self._make_handler(tmp_path, debounce_wait=0.5)
+        f = tmp_path / 'data.csv'
+        f.write_text('x')
+        handler._dispatch('created', str(f))
+        handler.stop()
+        import time; time.sleep(0.7)
+        client.upload_file_from_path.assert_not_called()
 
 
 class TestUploadDirectory:

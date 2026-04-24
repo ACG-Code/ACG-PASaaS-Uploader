@@ -8,6 +8,7 @@ A secure, feature-rich command-line tool for uploading and managing files in IBM
 - 📁 **Nested folder creation** with automatic path handling
 - 📤 **File upload/download** with compression support
 - 📂 **Directory upload** — point at a folder to upload all files recursively, mirroring the subfolder structure in TM1
+- 👁 **Directory watch** — monitor a folder and auto-upload files as they arrive, with debouncing and pattern filtering
 - 🗜️ **Smart compression options**:
   - Transfer compression (faster uploads, stored uncompressed)
   - Storage compression (saves server space)
@@ -58,7 +59,7 @@ This creates `.fernet.key` - **keep this file secure and backed up!**
 
 ### 2. Create Configuration File
 
-Create `config.ini`:
+Create `config.ini` with one section per environment. The default section is `PA_SAAS`:
 
 ```ini
 [PA_SAAS]
@@ -66,7 +67,21 @@ api_key = your-api-key-here
 tenant = your-tenant-id
 host = https://your-instance.planning-analytics.ibmcloud.com
 database = tm1
+
+[prod]
+api_key = prod-api-key
+tenant = prod-tenant-id
+host = https://prod-instance.planning-analytics.ibmcloud.com
+database = tm1
+
+[dev]
+api_key = dev-api-key
+tenant = dev-tenant-id
+host = https://dev-instance.planning-analytics.ibmcloud.com
+database = tm1
 ```
+
+Each section can be encrypted independently. Use `--profile=<name>` on any command to select a section.
 
 ### 3. Encrypt Configuration
 
@@ -110,6 +125,24 @@ ACG_SaaS_Uploader upload archive.csv "Archives" --compress
 ACG_SaaS_Uploader upload data.csv "MyFolder" --parent="Custom/Path"
 ```
 
+### Watch a Directory
+
+Monitor a directory and automatically upload files as they arrive. Subdirectory structure is mirrored in TM1. Press Ctrl+C to stop.
+
+```bash
+# Watch for any new file
+ACG_SaaS_Uploader watch ./inbox "Staging/Daily"
+
+# Watch for CSV files only, compress on transfer
+ACG_SaaS_Uploader watch ./inbox "Staging/Daily" --patterns=*.csv --compress-transfer
+
+# React to created events only, watch subdirectories too
+ACG_SaaS_Uploader watch ./drops "Imports" --on-events=created --recursive
+
+# Increase debounce window for large slow-writing files (default: 0.5s)
+ACG_SaaS_Uploader watch ./inbox "Staging" --debounce=2.0
+```
+
 ### Download Files
 
 ```bash
@@ -143,9 +176,27 @@ ACG_SaaS_Uploader create-folder "NewFolder" --parent="Custom/Path"
 ACG_SaaS_Uploader generate-key
 ACG_SaaS_Uploader generate-key --output=custom_key.key
 
-# Encrypt configuration
+# Encrypt the default [PA_SAAS] section
 ACG_SaaS_Uploader encrypt-config
-ACG_SaaS_Uploader encrypt-config --key-file=custom_key.key --config=custom_config.ini
+
+# Encrypt a named profile section
+ACG_SaaS_Uploader encrypt-config --profile=prod
+ACG_SaaS_Uploader encrypt-config --profile=dev --key-file=custom_key.key
+```
+
+### Using Named Profiles
+
+Add multiple sections to `config.ini` and select one at runtime with `--profile`:
+
+```bash
+# Upload using prod credentials
+ACG_SaaS_Uploader upload data.csv "Reports" --profile=prod
+
+# Watch using dev credentials
+ACG_SaaS_Uploader watch ./inbox "Staging" --profile=dev
+
+# Omitting --profile uses [PA_SAAS] (default)
+ACG_SaaS_Uploader upload data.csv "Reports"
 ```
 
 ## Compression Options
@@ -228,6 +279,25 @@ ACG_SaaS_Uploader upload <file_path> <folder_name> [OPTIONS]
 - `--parent=<path>` - Parent path in TM1 (default: Files)
 - `--compress` - Store compressed on TM1 (adds .gz extension)
 - `--compress-transfer` - Compress during transfer only (stored uncompressed)
+- `--key-file=<file>` - Path to encryption key (default: .fernet.key)
+- `--config=<file>` - Path to config file (default: config.ini)
+
+### watch
+
+Monitor a directory and automatically upload files to TM1 as they arrive. Runs until Ctrl+C. Subdirectory structure is mirrored in TM1.
+
+```bash
+ACG_SaaS_Uploader watch <watch_path> <folder_name> [OPTIONS]
+```
+
+**Options:**
+- `--parent=<path>` - Parent path in TM1 (default: Files)
+- `--patterns=<globs>` - Comma-separated glob patterns to match (default: `*`)
+- `--on-events=<events>` - Comma-separated events to react to: `created`, `modified` (default: `created,modified`)
+- `--recursive` - Watch subdirectories recursively
+- `--debounce=<secs>` - Seconds to wait after the last event before uploading (default: `0.5`)
+- `--compress` - Store files compressed on TM1
+- `--compress-transfer` - Compress during transfer only
 - `--key-file=<file>` - Path to encryption key (default: .fernet.key)
 - `--config=<file>` - Path to config file (default: config.ini)
 
@@ -480,6 +550,12 @@ docopt>=0.6.2
 For support or questions, contact Application Consulting Group, Inc.
 
 ## Changelog
+
+### Version 1.3.0
+- Named profiles — multiple `[section]` entries in `config.ini`, selected at runtime with `--profile=<name>`
+
+### Version 1.2.0
+- Directory watch — monitor a folder and auto-upload files as they arrive, with debouncing, glob pattern filtering, and recursive subdirectory support
 
 ### Version 1.1.0
 - Directory upload — point at a local folder to upload all files recursively, mirroring subfolder structure in TM1
