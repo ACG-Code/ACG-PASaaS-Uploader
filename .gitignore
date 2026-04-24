@@ -1,2 +1,4 @@
 /src/.fernet.key
 /assets/config.ini
+/.claude
+/src/config.ini

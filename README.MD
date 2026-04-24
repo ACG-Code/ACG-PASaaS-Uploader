@@ -7,6 +7,7 @@ A secure, feature-rich command-line tool for uploading and managing files in IBM
 - 🔐 **Secure credential encryption** using Fernet encryption
 - 📁 **Nested folder creation** with automatic path handling
 - 📤 **File upload/download** with compression support
+- 📂 **Directory upload** — point at a folder to upload all files recursively, mirroring the subfolder structure in TM1
 - 🗜️ **Smart compression options**:
   - Transfer compression (faster uploads, stored uncompressed)
   - Storage compression (saves server space)
@@ -78,7 +79,11 @@ Your credentials are now encrypted in `config.ini`. The key file is required to 
 ### 4. Upload Your First File
 
 ```bash
+# Upload a single file
 ACG_SaaS_Uploader upload data.csv MyFolder
+
+# Upload an entire directory (mirrors subfolder structure)
+ACG_SaaS_Uploader upload ./data MyFolder
 ```
 
 ## Usage
@@ -92,8 +97,11 @@ ACG_SaaS_Uploader upload report.csv "Reports"
 # Upload to nested folder (auto-creates folders)
 ACG_SaaS_Uploader upload report.csv "Reports/2024/Q1"
 
-# Upload with transfer compression (RECOMMENDED for large files)
-ACG_SaaS_Uploader upload large_data.xlsx "Data/Import" --compress-transfer
+# Upload an entire directory (mirrors subfolder structure under Reports)
+ACG_SaaS_Uploader upload ./reports "Reports"
+
+# Upload a directory with transfer compression
+ACG_SaaS_Uploader upload ./data "Data/Import" --compress-transfer
 
 # Upload with storage compression (saves space, stored as .gz)
 ACG_SaaS_Uploader upload archive.csv "Archives" --compress
@@ -210,7 +218,7 @@ The uploader supports **all file types**, including:
 
 ### upload
 
-Upload a file to TM1.
+Upload a file or directory to TM1. When `<file_path>` is a directory, all files are uploaded recursively and the local subfolder structure is mirrored under `<folder_name>`.
 
 ```bash
 ACG_SaaS_Uploader upload <file_path> <folder_name> [OPTIONS]
@@ -325,42 +333,42 @@ Logs are automatically created and rotated:
 ### Upload Workflow for Data Integration
 
 ```bash
-# 1. Create folder structure
-ACG_SaaS_Uploader create-folder "DataIntegration/Staging/Daily"
+# Upload a whole staging directory in one command (subfolders are mirrored)
+ACG_SaaS_Uploader upload ./staging "DataIntegration/Staging" --compress-transfer
 
-# 2. Upload multiple files with compression
-ACG_SaaS_Uploader upload sales_data.csv "DataIntegration/Staging/Daily" --compress-transfer
-ACG_SaaS_Uploader upload inventory.xlsx "DataIntegration/Staging/Daily" --compress-transfer
-ACG_SaaS_Uploader upload forecasts.json "DataIntegration/Staging/Daily" --compress-transfer
-
-# 3. Upload documentation
+# Upload a single supplementary file alongside it
 ACG_SaaS_Uploader upload data_dictionary.pdf "DataIntegration/Documentation"
 ```
 
-### Batch Upload Script (Windows)
+### Directory Upload
 
-```batch
-@echo off
-echo Starting batch upload...
+Given a local structure like:
 
-for %%f in (data\*.csv) do (
-    ACG_SaaS_Uploader upload "%%f" "DailyImports" --compress-transfer
-)
-
-echo Batch upload complete!
+```
+reports/
+  daily/
+    sales.csv
+    inventory.xlsx
+  weekly/
+    summary.csv
 ```
 
-### Batch Upload Script (Linux/Mac)
+Running:
 
 ```bash
-#!/bin/bash
-echo "Starting batch upload..."
+ACG_SaaS_Uploader upload ./reports "Reports" --compress-transfer
+```
 
-for file in data/*.csv; do
-    ACG_SaaS_Uploader upload "$file" "DailyImports" --compress-transfer
-done
+Creates the equivalent structure in TM1:
 
-echo "Batch upload complete!"
+```
+Files/
+  Reports/
+    daily/
+      sales.csv
+      inventory.xlsx
+    weekly/
+      summary.csv
 ```
 
 ### Archive Old Files
@@ -472,6 +480,9 @@ docopt>=0.6.2
 For support or questions, contact Application Consulting Group, Inc.
 
 ## Changelog
+
+### Version 1.1.0
+- Directory upload — point at a local folder to upload all files recursively, mirroring subfolder structure in TM1
 
 ### Version 1.0.0
 - Initial release
