@@ -2,7 +2,7 @@
 
 A secure, feature-rich command-line tool for uploading and managing files in IBM Planning Analytics (TM1) via the TM1 REST API.
 
-## Features
+## Features:
 
 - 🔐 **Secure credential encryption** using Fernet encryption
 - 📁 **Nested folder creation** with automatic path handling
